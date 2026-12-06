@@ -1560,8 +1560,11 @@ next toggle, independent of which project the instances belong to."
                                                      (should-not (assq 'isEmpty selection))
                                                      (let ((start (alist-get 'start selection))
                                                            (end (alist-get 'end selection)))
-                                                       (should (= (alist-get 'line start) 1))  ; 1-based
-                                                       (should (= (alist-get 'line end) 3)))))))  ; 1-based
+                                                       ;; Zero-based on the wire
+                                                       (should (= (alist-get 'line start) 0))
+                                                       (should (= (alist-get 'character start) 0))
+                                                       (should (= (alist-get 'line end) 2))
+                                                       (should (= (alist-get 'character end) 0)))))))
 
   ;; Test without selection
   (claude-code-ide-mcp-tests--with-temp-buffer "Test"
@@ -1574,6 +1577,65 @@ next toggle, independent of which project the instances belong to."
                                                    ;; Should not contain isEmpty or fileUrl
                                                    (should-not (assq 'isEmpty selection))
                                                    (should-not (assq 'fileUrl result))))))
+
+(defvar evil-visual-beginning)
+(defvar evil-visual-end)
+
+(defmacro claude-code-ide-mcp-tests--with-evil-visual (beg end &rest body)
+  "Execute BODY as if evil were in visual state with BEG to END selected.
+The region is left as it is."
+  (declare (indent 2))
+  `(let ((evil-visual-beginning (copy-marker ,beg))
+         (evil-visual-end (copy-marker ,end)))
+     (cl-letf (((symbol-function 'evil-visual-state-p) (lambda (&rest _) t)))
+       ,@body)))
+
+(ert-deftest claude-code-ide-test-mcp-selection-uses-evil-visual-range ()
+  "In evil's visual state the selection is evil's range, not the region."
+  (claude-code-ide-mcp-tests--with-temp-buffer "* Head\n\nText,\nmore,\nlast.\n"
+    (let ((transient-mark-mode t))
+      ;; A line selection of all five lines, started at column 2 of the
+      ;; first line, with point at the start of the last line
+      (goto-char 3)
+      (set-mark (point))
+      (forward-line 4)
+      (activate-mark)
+      (claude-code-ide-mcp-tests--with-evil-visual (point-min) (point-max)
+        (let* ((result (claude-code-ide-mcp--get-current-selection))
+               (selection (alist-get 'selection result)))
+          (should (equal (alist-get 'text result)
+                         "* Head\n\nText,\nmore,\nlast.\n"))
+          (should (= (alist-get 'line (alist-get 'start selection)) 0))
+          (should (= (alist-get 'character (alist-get 'start selection)) 0))
+          (should (= (alist-get 'line (alist-get 'end selection)) 5))
+          (should (= (alist-get 'character (alist-get 'end selection)) 0)))))))
+
+(ert-deftest claude-code-ide-test-mcp-at-mentioned-evil-line-selection ()
+  "An at-mention of a line selection names exactly the selected lines."
+  (claude-code-ide-mcp-tests--with-temp-buffer "one\ntwo\nthree\nfour\n"
+    (let ((sent nil))
+      (cl-letf (((symbol-function 'claude-code-ide-mcp--send-notification)
+                 (lambda (method params &rest _) (push (cons method params) sent))))
+        ;; Lines two and three; evil's range ends at the start of line four
+        (forward-line 1)
+        (claude-code-ide-mcp-tests--with-evil-visual
+            (point) (save-excursion (forward-line 2) (point))
+          (claude-code-ide-mcp-send-at-mentioned nil)))
+      (let ((params (cdr (car sent))))
+        (should (equal (car (car sent)) "at_mentioned"))
+        (should (= (alist-get 'lineStart params) 1))
+        (should (= (alist-get 'lineEnd params) 2))))))
+
+(ert-deftest claude-code-ide-test-mcp-selection-bounds-without-evil ()
+  "Outside evil's visual state the selection is the active region."
+  (claude-code-ide-mcp-tests--with-temp-buffer "abc\ndef\n"
+    (let ((transient-mark-mode t))
+      (should-not (claude-code-ide-mcp--selection-bounds))
+      (forward-char 1)
+      (set-mark (point))
+      (forward-line 1)
+      (activate-mark)
+      (should (equal (claude-code-ide-mcp--selection-bounds) '(2 . 5))))))
 
 (ert-deftest claude-code-ide-test-mcp-close-tab ()
   "Test the close_tab tool implementation."
