@@ -40,6 +40,9 @@
 (declare-function websocket-frame-text "websocket" (frame))
 (declare-function websocket-frame-opcode "websocket" (frame))
 (declare-function make-websocket-frame "websocket" (&rest args))
+(declare-function evil-visual-state-p "evil-states" (&optional buffer))
+(defvar evil-visual-beginning)
+(defvar evil-visual-end)
 
 ;; Require websocket at runtime to avoid batch mode issues
 (unless (featurep 'websocket)
@@ -894,23 +897,42 @@ This should be called when the buffer's context might have changed."
                                          (claude-code-ide-mcp--send-selection-for-project project-dir)))))
                    claude-code-ide-mcp--selection-timers))))))
 
+(defun claude-code-ide-mcp--selection-bounds ()
+  "Return the bounds of the user's selection as (START . END), or nil.
+In evil's visual state these are the bounds of the selection evil
+shows.  They differ from the region in a line selection, where the
+region runs from where the selection started to point, while the
+selection covers whole lines.  Outside evil's visual state they are the
+bounds of the active region, and nil if no region is active."
+  (cond
+   ((and (fboundp 'evil-visual-state-p)
+         (evil-visual-state-p)
+         (markerp evil-visual-beginning)
+         (markerp evil-visual-end))
+    (cons (marker-position evil-visual-beginning)
+          (marker-position evil-visual-end)))
+   ((use-region-p)
+    (cons (region-beginning) (region-end)))))
+
 (defun claude-code-ide-mcp--get-current-selection ()
   "Build the current selection payload for the selection_changed notification.
 Returns an alist with `text', `filePath', and `selection' keys matching
-the CLI's SelectionChangedSchema."
-  (let ((file-path (or (buffer-file-name) "")))
-    (if (use-region-p)
-        (let* ((start (region-beginning))
-               (end (region-end))
+the CLI's SelectionChangedSchema.  Lines and characters are zero-based
+on the wire."
+  (let ((file-path (or (buffer-file-name) ""))
+        (bounds (claude-code-ide-mcp--selection-bounds)))
+    (if bounds
+        (let* ((start (car bounds))
+               (end (cdr bounds))
                (text (buffer-substring-no-properties start end))
-               (start-line (line-number-at-pos start))
-               (end-line (line-number-at-pos end))
+               (start-line (1- (line-number-at-pos start)))
+               (end-line (1- (line-number-at-pos end)))
                (start-col (save-excursion
                             (goto-char start)
-                            (1+ (current-column))))
+                            (current-column)))
                (end-col (save-excursion
                           (goto-char end)
-                          (1+ (current-column)))))
+                          (current-column))))
           `((text . ,text)
             (filePath . ,file-path)
             (selection . ((start . ((line . ,start-line)
@@ -918,8 +940,8 @@ the CLI's SelectionChangedSchema."
                           (end . ((line . ,end-line)
                                   (character . ,end-col)))))))
       ;; No selection - return cursor position
-      (let* ((cursor-line (line-number-at-pos))
-             (cursor-col (1+ (current-column))))
+      (let* ((cursor-line (1- (line-number-at-pos)))
+             (cursor-col (current-column)))
         `((text . "")
           (filePath . ,file-path)
           (selection . ((start . ((line . ,cursor-line)
@@ -934,6 +956,7 @@ freshly connected instance still receives state its siblings already
 deduplicated."
   (remhash project-dir claude-code-ide-mcp--selection-timers)
   (let* ((sessions (claude-code-ide-mcp--sessions-for-project project-dir))
+         (bounds (claude-code-ide-mcp--selection-bounds))
          (file-path (buffer-file-name))
          (file-in-project (and file-path
                                (string-prefix-p (expand-file-name project-dir)
@@ -941,13 +964,13 @@ deduplicated."
          ;; Without `claude-code-ide-share-opened-file' a bare cursor
          ;; position is nothing to report
          (reportable (and file-in-project
-                          (or claude-code-ide-share-opened-file (use-region-p))))
+                          (or claude-code-ide-share-opened-file bounds)))
          ;; The file path is part of the dedupe state: switching to another
          ;; file at identical coordinates is still a context change
          (current-state (when reportable
                           (let ((cursor-pos (point)))
-                            (if (use-region-p)
-                                (list file-path cursor-pos (region-beginning) (region-end))
+                            (if bounds
+                                (list file-path cursor-pos (car bounds) (cdr bounds))
                               (list file-path cursor-pos cursor-pos cursor-pos)))))
          (selection (when reportable
                       (claude-code-ide-mcp--get-current-selection))))
@@ -959,7 +982,7 @@ deduplicated."
              (claude-code-ide-mcp-session-client session))
         (cond
          ((and (equal file-path (claude-code-ide-mcp-session-dismissed-file session))
-               (not (use-region-p))))
+               (not bounds)))
          ((equal current-state
                  (claude-code-ide-mcp-session-last-selection session)))
          (t
@@ -1150,12 +1173,19 @@ If a region is selected, send the selected lines.
 Otherwise, send the current line.  Unlike selection tracking, this is
 an explicit prompt insertion, so it targets exactly one instance."
   (let* ((file-path (or (buffer-file-name) ""))
-         (start-line (if (use-region-p)
-                         (1- (line-number-at-pos (region-beginning)))
-                       (1- (line-number-at-pos (point)))))
-         (end-line (if (use-region-p)
-                       (1- (line-number-at-pos (region-end)))
-                     (1- (line-number-at-pos (point))))))
+         (bounds (claude-code-ide-mcp--selection-bounds))
+         (start (if bounds (car bounds) (point)))
+         (end (if bounds (cdr bounds) (point)))
+         ;; A selection that ends at the start of a line, such as a
+         ;; selection of whole lines, includes nothing from that line
+         (last (if (and (> end start)
+                        (save-excursion
+                          (goto-char end)
+                          (bolp)))
+                   (1- end)
+                 end))
+         (start-line (1- (line-number-at-pos start)))
+         (end-line (1- (line-number-at-pos last))))
     (claude-code-ide-mcp--send-notification
      "at_mentioned"
      `((filePath . ,file-path)
