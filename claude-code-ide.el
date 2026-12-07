@@ -80,6 +80,7 @@
 (defvar ghostel--term-cols)
 (defvar ghostel--term-rows)
 (defvar ghostel--process)
+(defvar ghostel--term)
 (defvar evil-ghostel-mode)
 (defvar evil-ghostel--escape-mode)
 
@@ -102,6 +103,7 @@
 (declare-function ghostel-send-string "ghostel" (string))
 (declare-function ghostel--window-adjust-process-window-size "ghostel" (process windows))
 (declare-function ghostel--adjust-size "ghostel" (window &optional force))
+(declare-function ghostel--alt-screen-p "ghostel-module" (term))
 
 ;;; Customization
 
@@ -287,6 +289,9 @@ terminal's row count, so the terminal can be taller or shorter than its
 window until the next width change.  Claude Code repaints its screen on
 every resize, which makes the terminal scroll uncontrollably (vterm,
 eat) or writes earlier output into the scrollback again (ghostel).
+A ghostel terminal showing its alternate screen, where Claude Code's
+fullscreen interface runs, follows height-only changes all the same:
+that screen has no scrollback to write into.
 Applies to the vterm, eat and ghostel backends and takes effect when
 the first Claude Code instance starts.
 See: https://github.com/anthropics/claude-code/issues/1422"
@@ -634,7 +639,9 @@ This function binds:
 ;; Code terminal is resized only when its window's width changes;
 ;; height-only changes keep the terminal's row count (every resize
 ;; makes Claude Code repaint its screen, see
-;; https://github.com/anthropics/claude-code/issues/1422).
+;; https://github.com/anthropics/claude-code/issues/1422).  A ghostel
+;; terminal on its alternate screen is exempt: with no scrollback there,
+;; the repaint is harmless.
 
 (defconst claude-code-ide--reflow-advice
   '((vterm vterm--window-adjust-process-window-size
@@ -704,11 +711,15 @@ that is not displayed yet.")
 Once the current buffer's terminal has taken a window size, a SIZE
 whose COLUMNS equal the terminal's width gets the terminal's current
 row count as ROWS, so the terminal is not resized.  Any other SIZE is
-returned unchanged."
+returned unchanged, and so is any SIZE while the terminal shows its
+alternate screen: Claude Code's fullscreen interface runs there, its
+repaint has no scrollback to write into, and kept rows would leave the
+input line above the bottom of a window grown taller since."
   (if (and size
            claude-code-ide--ghostel-sized
            (eql (car size) ghostel--term-cols)
-           (integerp ghostel--term-rows))
+           (integerp ghostel--term-rows)
+           (not (and ghostel--term (ghostel--alt-screen-p ghostel--term))))
       (cons (car size) ghostel--term-rows)
     size))
 
