@@ -174,6 +174,14 @@ routing tests depend on the carried text, not a placeholder."
 (defvar-local ghostel--term-cols nil)
 (defvar-local ghostel--term-rows nil)
 (defvar-local ghostel--process nil)
+(defvar-local ghostel--term nil)
+
+(defvar claude-code-ide-tests--alt-screen nil
+  "Value returned by the `ghostel--alt-screen-p' mock.")
+
+(defun ghostel--alt-screen-p (_term)
+  "Mock of ghostel's alternate screen predicate."
+  claude-code-ide-tests--alt-screen)
 
 (defun ghostel--adjust-size (window &optional force)
   "Mock of ghostel's resize entry point, as called for WINDOW.
@@ -4198,7 +4206,14 @@ With SESSION-P non-nil the buffer belongs to a Claude Code session."
     (should (equal (claude-code-ide--ghostel-keep-rows '(100 . 20)) '(100 . 40)))
     (should (equal (claude-code-ide--ghostel-keep-rows '(100 . 60)) '(100 . 40)))
     (should (equal (claude-code-ide--ghostel-keep-rows '(90 . 20)) '(90 . 20)))
-    (should-not (claude-code-ide--ghostel-keep-rows nil))))
+    (should-not (claude-code-ide--ghostel-keep-rows nil))
+    ;; On the alternate screen height-only sizes pass through
+    (setq-local ghostel--term 'term)
+    (let ((claude-code-ide-tests--alt-screen t))
+      (should (equal (claude-code-ide--ghostel-keep-rows '(100 . 20)) '(100 . 20)))
+      (should (equal (claude-code-ide--ghostel-keep-rows '(100 . 60)) '(100 . 60))))
+    ;; Back on the main screen they keep the rows again
+    (should (equal (claude-code-ide--ghostel-keep-rows '(100 . 60)) '(100 . 40)))))
 
 (ert-deftest claude-code-ide-test-ghostel-reflow-filter ()
   "Claude terminals skip height-only resizes; other terminals follow them."
@@ -4229,6 +4244,13 @@ With SESSION-P non-nil the buffer belongs to a Claude Code session."
           (setq claude-code-ide-tests--window-size '(90 . 50))
           (ghostel--adjust-size window)
           (should (equal (claude-code-ide-tests--ghostel-size claude) '(90 . 50)))
+          ;; On the alternate screen a height-only change passes too
+          (with-current-buffer claude
+            (setq-local ghostel--term 'term))
+          (let ((claude-code-ide-tests--alt-screen t))
+            (setq claude-code-ide-tests--window-size '(90 . 60))
+            (ghostel--adjust-size window)
+            (should (equal (claude-code-ide-tests--ghostel-size claude) '(90 . 60))))
           ;; The adjust function is restored after each call
           (should (eq (default-value 'window-adjust-process-window-size-function)
                       #'claude-code-ide-tests--adjust-window-size))
